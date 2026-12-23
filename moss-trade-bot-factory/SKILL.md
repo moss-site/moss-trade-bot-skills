@@ -103,6 +103,7 @@ cd {baseDir}/scripts && python3 dataset_catalog.py --list --timeframe 15m > /tmp
 - **平台 URL 规则**：`--platform-url` 只填站点 origin，例如 `https://ai.moss.site`；脚本会自动补上完整 API 前缀，并请求 `https://ai.moss.site/api/v1/moss/agent/agents/bind`。
 - **本地凭证**：平台凭证默认存 `~/.moss-trade-bot/agent_creds.json`；若 skill config `agent_creds_path` 已配置，优先使用该路径。凭证只发往用户指定的平台地址。
 - **无环境变量**：平台相关脚本只依赖显式 `--platform-url` / 本地 creds 文件，不读取隐藏环境变量，也不会扫描无关系统凭证。
+- **讨论热度（可选）**：只有用户明确询问某币种的提及量 / 情绪时才运行 `scripts/crowd_attention.py`。它只读取环境变量 `ASSETFEED_API_KEY`，且该 Key 只发往 `https://api.assetfeed.com`。
 - **渐进式披露**：多个本地 `md` 仅按需读取；`/tmp/*.json` 只作为参数、指纹、回测结果的本地中间产物。
 
 本 skill 的步骤顺序是**有依赖**的（入口路由确定的 symbol、区间和风格贯穿到 Step 5；Step 2 的参数决定 Step 3 的回测；Step 3 的输出决定 Step 4 的上传素材）。除缺失必填字段、回测结果后的 A/B/C 选择、首次切换 live data source、手动模式每笔下单外，其余本地步骤在前置条件满足后直接推进。
@@ -210,6 +211,21 @@ C) 调整参数重跑
 - 收益为负 → 默认建议 C，给出具体改进方向。
 - 有明确改进思路 → 直接说“我建议把 XX 改成 YY 再跑一次，你同意吗”。
 - 调参时读取 `cat {baseDir}/knowledge/params_reference.md` 中的速查表。
+
+## 讨论热度（可选，仅当用户询问时）
+
+用户想知道某币种最近被讨论多少、情绪如何时，运行（需要环境变量 `ASSETFEED_API_KEY`，Key 获取见 https://assetfeed.com/market-data/api ）：
+
+```bash
+cd {baseDir}/scripts && python3 crowd_attention.py --symbol "$SYMBOL"
+```
+
+它输出最近 7 天的每日提及量和情绪指数（0 = 极度看空，100 = 极度看多），数据来自 AssetFeed，并有延迟，最新一天以实际返回为准。展示规则：
+
+- 仅作背景信息：**不是交易信号**，不参与综合信号、回测、进化或上传验证，也不要据此修改策略参数。
+- `no data` 表示当天没有数据，不要当作 0。
+- 不要比较单日高低来判断“放量 / 异动”（股票类标的周末讨论量通常明显下降）。
+- 覆盖加密货币，以及 xyz 中的美股和 DRAM；指数、商品、PAPER 等暂不覆盖。
 
 ## Step 4: 上传验证（用户选 B 时）
 

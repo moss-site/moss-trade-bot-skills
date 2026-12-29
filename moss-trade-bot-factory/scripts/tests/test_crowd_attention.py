@@ -82,9 +82,11 @@ def http_error(status, code, message):
     )
 
 
-def run(argv, api, key="test-key"):
+def run(argv, api, key="test-key", days=None):
     out, err = io.StringIO(), io.StringIO()
     env = {"ASSETFEED_API_KEY": key} if key else {}
+    if days is not None:
+        env["ASSETFEED_DAYS"] = days
     with mock.patch.dict("os.environ", env, clear=True), redirect_stdout(out), redirect_stderr(err):
         code = crowd_attention.main(argv, open_url=api)
     return code, out.getvalue(), err.getvalue()
@@ -187,8 +189,28 @@ class CrowdAttentionTest(unittest.TestCase):
         code, _, err = run(["--symbol", "BTC"], api)
         self.assertEqual(code, 1)
         self.assertIn("401", err)
-        self.assertIn("Invalid API key.", err)
+        self.assertIn("Check ASSETFEED_API_KEY", err)
         self.assertNotIn("test-key", err)
+
+    def test_longer_window_is_used_only_when_the_api_has_it(self):
+        for setting, days in (("30", "30"), ("10", "7"), ("abc", "7")):
+            api = FakeApi()
+            run(["--symbol", "BTC"], api, days=setting)
+            self.assertEqual({q["days"] for q in api.queries() if "days" in q}, {days})
+
+    def test_refusal_says_what_to_do_and_stops_asking(self):
+        for status, setting, words in (
+            (401, "7", "rejected the API key (HTTP 401). Check ASSETFEED_API_KEY"),
+            (403, "90", "did not allow 90 days with this key (HTTP 403). Lower ASSETFEED_DAYS"),
+            (403, "7", "refused the request (HTTP 403). Check ASSETFEED_API_KEY"),
+            (429, "7", "request limit reached (HTTP 429)"),
+        ):
+            api = FakeApi(mentions=http_error(status, "x", "Server text."))
+            code, _, err = run(["--symbol", "BTC"], api, days=setting)
+            self.assertEqual(code, 1)
+            self.assertIn(words, err)
+            self.assertNotIn("Server text.", err)
+            self.assertEqual(len(api.requests), 2)
 
     def test_network_error(self):
         api = FakeApi(search=urllib.error.URLError("offline"))

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Show how much a bot's asset was discussed over the last 7 days (AssetFeed).
+"""Show how much a bot's asset was discussed over the last days (AssetFeed).
 
 Optional context for the user. It is not part of the composite signal, the
 backtest or the upload payload, and it is not a trading signal.
 
-Needs the ASSETFEED_API_KEY environment variable.
-API reference: https://assetfeed.com/market-data/api
+Needs the ASSETFEED_API_KEY environment variable. It asks for 7 days;
+ASSETFEED_DAYS takes a longer window if the key allows it.
+API reference: https://assetfeed.com/market-data/api?utm_source=github&utm_medium=pr&utm_campaign=integrations&utm_content=moss-trade-bot-skills
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ from core.local_costs import normalize_coin
 
 API_BASE = "https://api.assetfeed.com/api/v2/"
 DAYS = 7
+# The windows the API accepts from 7 days up.
+WINDOWS = (7, 14, 30, 90, 180, 365)
 TIMEOUT_SEC = 20
 
 # xyz HIP-3 markets that are US-listed shares or an ETF. Indices, commodities and
@@ -35,6 +38,27 @@ XYZ_ETFS = frozenset({"DRAM"})
 
 class AttentionError(Exception):
     pass
+
+
+class Refused(AttentionError):
+    """The key, the window or the request limit: asking again would not help."""
+
+
+def _days() -> int:
+    setting = os.environ.get("ASSETFEED_DAYS", "").strip()
+    return int(setting) if setting.isdigit() and int(setting) in WINDOWS else DAYS
+
+
+def _refusal(status: int):
+    if status == 401:
+        return "AssetFeed rejected the API key (HTTP 401). Check ASSETFEED_API_KEY."
+    if status == 403 and _days() > DAYS:
+        return f"AssetFeed did not allow {_days()} days with this key (HTTP 403). Lower ASSETFEED_DAYS."
+    if status == 403:
+        return "AssetFeed refused the request (HTTP 403). Check ASSETFEED_API_KEY."
+    if status == 429:
+        return "AssetFeed request limit reached (HTTP 429). Try again later."
+    return None
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -61,6 +85,9 @@ def _get(endpoint: str, params: dict, key: str, open_url) -> object:
         with open_url(request, TIMEOUT_SEC) as response:
             payload = json.load(response)
     except urllib.error.HTTPError as exc:
+        refusal = _refusal(exc.code)
+        if refusal:
+            raise Refused(refusal) from None
         try:
             message = json.load(exc)["error"]["message"]
         except (ValueError, KeyError, TypeError):
@@ -96,7 +123,7 @@ def fetch_series(asset: dict, kind: str, key: str, open_url) -> dict:
     """Return {date: value}. A null value stays None: it is not a zero."""
     data = _get(
         "get_chart_data",
-        {"class": asset["class"], "identifier": asset["identifier"], "kind": kind, "days": DAYS},
+        {"class": asset["class"], "identifier": asset["identifier"], "kind": kind, "days": _days()},
         key,
         open_url,
     )
@@ -114,6 +141,8 @@ def build_report(symbol: str, key: str, open_url) -> dict:
     for label, kind in (("mentions", "mentions"), ("sentiment", "index")):
         try:
             series[label] = fetch_series(asset, kind, key, open_url)
+        except Refused:
+            raise
         except AttentionError as exc:
             series[label] = {}
             errors.append(f"{label}: {exc}")
@@ -171,14 +200,14 @@ def format_report(report: dict) -> str:
 
 
 def main(argv=None, open_url=_open_url) -> int:
-    parser = argparse.ArgumentParser(description="7-day crowd attention for a Moss symbol (AssetFeed).")
+    parser = argparse.ArgumentParser(description="Recent crowd attention for a Moss symbol (AssetFeed).")
     parser.add_argument("--symbol", required=True, help="for example BTC/USDC or xyz:NVDA")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
 
     key = os.environ.get("ASSETFEED_API_KEY", "").strip()
     if not key:
-        print("Set ASSETFEED_API_KEY to use this script (https://assetfeed.com/market-data/api).", file=sys.stderr)
+        print("Set ASSETFEED_API_KEY to use this script (https://assetfeed.com/market-data/api?utm_source=github&utm_medium=pr&utm_campaign=integrations&utm_content=moss-trade-bot-skills).", file=sys.stderr)
         return 1
     try:
         report = build_report(args.symbol, key, open_url)
